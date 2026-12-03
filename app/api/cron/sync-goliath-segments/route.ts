@@ -41,7 +41,7 @@ export async function GET(request: Request) {
 
   try {
     const segments = await listSegments();
-    const segmentsByCustomer = new Map<string, { segmentNames: string[]; goliathUserId: string }>();
+    const segmentsByCustomer = new Map<string, { segmentNames: string[]; goliathUserId?: string }>();
 
     for (const segment of segments) {
       const members = await getSegmentMembers(segment.id);
@@ -54,23 +54,29 @@ export async function GET(request: Request) {
       }
     }
 
-    // Fetched up front so each customer's previous segments are known before they're
-    // overwritten below — needed to log a segments_changed activity only on a real diff, not
-    // every routine resync.
+    // Diffed against the full previous customer-segment set, not just segmentsByCustomer (which
+    // only has entries for customers currently present in at least one segment) — otherwise a
+    // customer who has dropped to zero segments never gets an entry and their stale
+    // goliathSegmentsJson/the segments_changed log for that drop are silently skipped.
+    const previouslySegmented = await db.customer.findMany({
+      where: { goliathSegmentsJson: { not: null } },
+      select: { id: true, goliathSegmentsJson: true },
+    });
     const previousByCustomer = new Map<string, string | null>();
-    if (segmentsByCustomer.size > 0) {
-      const existing = await db.customer.findMany({
-        where: { id: { in: [...segmentsByCustomer.keys()] } },
-        select: { id: true, goliathSegmentsJson: true },
-      });
-      for (const c of existing) previousByCustomer.set(c.id, c.goliathSegmentsJson);
+    for (const c of previouslySegmented) previousByCustomer.set(c.id, c.goliathSegmentsJson);
+    for (const customerId of previousByCustomer.keys()) {
+      if (!segmentsByCustomer.has(customerId)) segmentsByCustomer.set(customerId, { segmentNames: [] });
     }
 
     let processed = 0;
     for (const [customerId, { segmentNames, goliathUserId }] of segmentsByCustomer) {
       await db.customer.updateMany({
         where: { id: customerId },
-        data: { goliathUserId, goliathSegmentsJson: JSON.stringify(segmentNames), goliathSyncedAt: new Date() },
+        data: {
+          ...(goliathUserId && { goliathUserId }),
+          goliathSegmentsJson: JSON.stringify(segmentNames),
+          goliathSyncedAt: new Date(),
+        },
       });
 
       const previous = (() => {

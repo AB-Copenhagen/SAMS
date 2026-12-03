@@ -23,12 +23,14 @@ export async function processFaceTagging(assetId: string, db: AppPrismaClient): 
   // torso — e.g. background signage): auto-confirming trades a small false-positive rate for never
   // making anyone wait in a review queue.
   for (const match of faceMatches) {
-    await upsertPlayerTag(assetId, match.playerId, 'face', match.similarityPct / 100, 'confirmed', db);
+    const { changed } = await upsertPlayerTag(assetId, match.playerId, 'face', match.similarityPct / 100, 'confirmed', db);
+    if (!changed) continue; // previously rejected — stays rejected, so detectedTagsJson must not drift
     const player = await db.player.findUnique({ where: { id: match.playerId }, select: { name: true } });
     if (player) await addConfirmedStringTag(assetId, `player:${player.name.toLowerCase().replace(/\s+/g, '-')}`, db);
   }
   for (const match of jerseyMatches) {
-    await upsertPlayerTag(assetId, match.playerId, 'jersey-ocr', null, 'confirmed', db);
+    const { changed } = await upsertPlayerTag(assetId, match.playerId, 'jersey-ocr', null, 'confirmed', db);
+    if (!changed) continue;
     const player = await db.player.findUnique({ where: { id: match.playerId }, select: { name: true } });
     if (player) await addConfirmedStringTag(assetId, `player:${player.name.toLowerCase().replace(/\s+/g, '-')}`, db);
   }
@@ -37,7 +39,8 @@ export async function processFaceTagging(assetId: string, db: AppPrismaClient): 
     const sponsors = await db.sponsor.findMany({ where: { active: true }, select: { id: true, name: true, aliasesJson: true } });
     const sponsorMatches = matchSponsorTokens(detectedLines.join(' '), sponsors);
     for (const m of sponsorMatches) {
-      await upsertSponsorTag(assetId, m.sponsorId, 'ocr-text', m.isFullName ? 1.0 : 0.6, 'confirmed', db);
+      const { changed } = await upsertSponsorTag(assetId, m.sponsorId, 'ocr-text', m.isFullName ? 1.0 : 0.6, 'confirmed', db);
+      if (!changed) continue;
       const sponsor = sponsors.find((s) => s.id === m.sponsorId);
       if (sponsor) await addConfirmedStringTag(assetId, `sponsor:${sponsor.name.toLowerCase().replace(/\s+/g, '-')}`, db);
     }

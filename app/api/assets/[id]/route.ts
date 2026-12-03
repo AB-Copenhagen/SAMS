@@ -81,14 +81,22 @@ export async function PUT(request: Request, props: { params: Promise<{ id: strin
     include: { season: true, collection: true },
   });
 
+  let failedPlayerIds: string[] = [];
+  let failedSponsorIds: string[] = [];
   if (Array.isArray(body.playerIds)) {
-    await syncPlayerTags(params.id, body.playerIds, user.email);
+    ({ failedPlayerIds } = await syncPlayerTags(params.id, body.playerIds, user.email));
   }
   if (Array.isArray(body.sponsorIds)) {
-    await syncSponsorTags(params.id, body.sponsorIds, user.email);
+    ({ failedSponsorIds } = await syncSponsorTags(params.id, body.sponsorIds, user.email));
   }
 
-  return NextResponse.json(asset);
+  return NextResponse.json({
+    ...asset,
+    // A previously-rejected player/sponsor tag stays rejected (separate product decision) — but
+    // the response must say so rather than implying every requested tag was applied.
+    ...(failedPlayerIds.length > 0 && { failedPlayerIds }),
+    ...(failedSponsorIds.length > 0 && { failedSponsorIds }),
+  });
 }
 
 type SharePatchBody = {
