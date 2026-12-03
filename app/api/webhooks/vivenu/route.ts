@@ -14,36 +14,6 @@ type ScanPayload = {
   time?: string;
 };
 
-// Observed live during match-day burst traffic: concurrent check-ins land on this table at once,
-// and Turso/libSQL takes a single database-level write lock per transaction (not per-row), so
-// every concurrent POST in a burst contends for the same lock regardless of which ticket/customer
-// it touches. The original 50/150/400ms budget (~600ms) was sized for a brief spike; production
-// logs showed a sustained backlog-catchup burst where one ticket still hit SQLITE_BUSY on Vivenu's
-// own redelivery 40s after the first failure, so this budget is widened to ~8s. Delays are
-// jittered (not fixed) so concurrent requests retrying together don't resynchronize onto the same
-// instant and reproduce the same contention.
-const BUSY_RETRY_BASE_DELAYS_MS = [100, 250, 500, 1000, 2000, 4000];
-
-function isSqliteBusy(err: unknown): boolean {
-  return err instanceof Error && err.message.includes('SQLITE_BUSY');
-}
-
-function jittered(ms: number): number {
-  return ms / 2 + Math.random() * (ms / 2);
-}
-
-async function withBusyRetry<T>(fn: () => Promise<T>): Promise<T> {
-  for (const delay of BUSY_RETRY_BASE_DELAYS_MS) {
-    try {
-      return await fn();
-    } catch (err) {
-      if (!isSqliteBusy(err)) throw err;
-      await new Promise((resolve) => setTimeout(resolve, jittered(delay)));
-    }
-  }
-  return fn();
-}
-
 // Concurrent webhook deliveries for the same customer (e.g. checking into two different events
 // in the same burst) read-modify-write this same JSON array — without a check, the second
 // writer's stale read clobbers the first writer's addition. Retried here as a compare-and-swap
@@ -156,13 +126,13 @@ export async function POST(request: Request) {
     if (!customer) {
       // upsert, not create: a re-entry scan of the same ticket hits the @unique(ticketId)
       // constraint — keep the first-seen scannedAt rather than erroring or double-counting.
-      await withBusyRetry(() =>
-        db.guestCheckin.upsert({
-          where: { ticketId: scan.ticketId },
-          create: { eventId: scan.eventId, ticketId: scan.ticketId, scannedAt: scan.time ? new Date(scan.time) : new Date() },
-          update: {},
-        })
-      );
+      // No retry wrapper needed here: createPrismaClient()'s client already retries SQLITE_BUSY
+      // for every write (see lib/db.ts's withSqliteBusyRetry).
+      await db.guestCheckin.upsert({
+        where: { ticketId: scan.ticketId },
+        create: { eventId: scan.eventId, ticketId: scan.ticketId, scannedAt: scan.time ? new Date(scan.time) : new Date() },
+        update: {},
+      });
       return NextResponse.json({ status: 'ok', reason: ticket.customerId ? 'no local customer for this vivenuCustomerId' : 'ticket has no linked customer', guestCheckin: true });
     }
 
