@@ -7,6 +7,10 @@ import { getCachedMatchActivity } from '../../../lib/customer-reports';
 import { avatarColor, avatarInitial } from '../../../lib/customer-ui';
 
 const RECENT_MATCHES_SHOWN = 8;
+// Of the above, how many slots can go to upcoming fixtures — keeps recent/past matches visible
+// in the pill row even when several future matches are already scheduled, instead of a flat
+// last-N-chronological slice letting 8+ scheduled future matches push every past match out.
+const UPCOMING_MATCHES_SHOWN = 4;
 
 // "Today's match" wins if one is playing; otherwise the most recently played match, falling back
 // to the soonest upcoming one if nothing has been played yet (a brand-new season). Staff landing
@@ -53,7 +57,15 @@ async function MatchActivityBody({ merged, selectedDate }: { merged: MergedMatch
 
   const { summary, topFans } = await getCachedMatchActivity(match.ids);
   const checkInRate = summary.ticketsSold > 0 ? summary.checkedIn / summary.ticketsSold : 0;
-  const recentMatches = merged.slice(-RECENT_MATCHES_SHOWN).reverse();
+  const firstUpcomingIndex = merged.findIndex((m) => m.start.slice(0, 10) >= todayStr);
+  const recentMatches = (
+    firstUpcomingIndex === -1
+      ? merged.slice(-RECENT_MATCHES_SHOWN)
+      : [
+          ...merged.slice(0, firstUpcomingIndex).slice(-(RECENT_MATCHES_SHOWN - UPCOMING_MATCHES_SHOWN)),
+          ...merged.slice(firstUpcomingIndex, firstUpcomingIndex + UPCOMING_MATCHES_SHOWN),
+        ]
+  ).reverse();
 
   return (
     <>
