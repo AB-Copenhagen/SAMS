@@ -50,9 +50,10 @@ export async function generateVideoThumbnail(objectKey: string): Promise<VideoTh
     const probeJson: FfprobeOutput = JSON.parse(await probe.stdout());
     const width = probeJson.streams?.[0]?.width ?? null;
     const height = probeJson.streams?.[0]?.height ?? null;
-    const durationMs = probeJson.format?.duration
-      ? Math.round(parseFloat(probeJson.format.duration) * 1000)
-      : null;
+    // ffprobe can return a truthy-but-non-numeric duration (e.g. "N/A" for certain streams), which
+    // would otherwise leak a NaN through to the declared `number | null` return type (gh-160).
+    const parsedDurationSeconds = probeJson.format?.duration ? parseFloat(probeJson.format.duration) : NaN;
+    const durationMs = Number.isFinite(parsedDurationSeconds) ? Math.round(parsedDurationSeconds * 1000) : null;
 
     // Seek to 1s to avoid a black/blank opening frame; fall back to t=0 for clips under 1s.
     let extract = await sandbox.runCommand('ffmpeg', [

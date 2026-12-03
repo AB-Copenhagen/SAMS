@@ -24,6 +24,10 @@ interface FfprobeOutput {
   streams?: { height?: number }[];
 }
 
+interface FfprobeAudioOutput {
+  streams?: { index?: number }[];
+}
+
 export interface VideoHlsResult {
   hlsKey: string;
 }
@@ -69,6 +73,19 @@ export async function generateVideoHls(objectKey: string): Promise<VideoHlsResul
     const probeJson: FfprobeOutput = JSON.parse(await probe.stdout());
     const sourceHeight = probeJson.streams?.[0]?.height ?? null;
 
+    // A source with no audio track has no `a:0` stream to map — ffmpeg exits non-zero if the
+    // command below unconditionally tries to map one (gh-159), so check for its presence up front.
+    const audioProbe = await sandbox.runCommand('ffprobe', [
+      '-v', 'error',
+      '-select_streams', 'a:0',
+      '-show_entries', 'stream=index',
+      '-of', 'json',
+      inputUrl,
+    ]);
+    if (audioProbe.exitCode !== 0) throw new Error(`ffprobe failed: ${await audioProbe.stderr()}`);
+    const audioProbeJson: FfprobeAudioOutput = JSON.parse(await audioProbe.stdout());
+    const hasAudio = (audioProbeJson.streams?.length ?? 0) > 0;
+
     const renditions: Rendition[] = sourceHeight
       ? RENDITION_LADDER.filter((r) => r.height <= sourceHeight)
       : [];
@@ -93,11 +110,13 @@ export async function generateVideoHls(objectKey: string): Promise<VideoHlsResul
       `-c:v:${i}`, 'libx264', '-preset', 'veryfast',
       `-b:v:${i}`, r.videoBitrate, `-maxrate:${i}`, r.maxrate, `-bufsize:${i}`, r.bufsize,
     ]);
-    const audioMapArgs = renditions.flatMap((r, i) => [
-      '-map', 'a:0',
-      `-c:a:${i}`, 'aac', `-b:a:${i}`, r.audioBitrate,
-    ]);
-    const varStreamMap = renditions.map((_, i) => `v:${i},a:${i}`).join(' ');
+    const audioMapArgs = hasAudio
+      ? renditions.flatMap((r, i) => [
+          '-map', 'a:0',
+          `-c:a:${i}`, 'aac', `-b:a:${i}`, r.audioBitrate,
+        ])
+      : [];
+    const varStreamMap = renditions.map((_, i) => (hasAudio ? `v:${i},a:${i}` : `v:${i}`)).join(' ');
 
     const transcode = await sandbox.runCommand('ffmpeg', [
       '-i', inputUrl,

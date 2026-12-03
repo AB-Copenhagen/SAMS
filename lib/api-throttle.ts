@@ -9,7 +9,11 @@ const lastCallAt = new Map<string, number>();
 
 export async function throttle(key: string, minIntervalMs: number): Promise<void> {
   const last = lastCallAt.get(key) ?? 0;
-  const wait = last + minIntervalMs - Date.now();
+  // Reserve the slot before awaiting, not after, so a concurrent call sharing this key reads the
+  // reservation immediately instead of the same stale `last` value (gh-158) — read-then-write is
+  // otherwise a classic TOCTOU race across the await below.
+  const nextAllowed = Math.max(last + minIntervalMs, Date.now());
+  lastCallAt.set(key, nextAllowed);
+  const wait = nextAllowed - Date.now();
   if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
-  lastCallAt.set(key, Date.now());
 }
