@@ -35,18 +35,24 @@ export function resolveLoginDecision(record: StaffUserRecord | null): { allowed:
   return { allowed: true, role: record.role };
 }
 
+// Lowercased before the lookup — the invite endpoint always stores roster rows in lowercase, but
+// a Descope session can return the email in a different case (mixed-case SSO/directory source),
+// and StaffUser.email has no case-insensitive collation, so a raw equality match would lock that
+// user out despite them legitimately being on the roster (gh-161).
 export async function findStaffUserByEmail(email: string): Promise<StaffUserRecord | null> {
-  const row = await prisma.staffUser.findUnique({ where: { email } });
+  const row = await prisma.staffUser.findUnique({ where: { email: email.toLowerCase() } });
   return row ? toRecord(row) : null;
 }
 
 // Call only after resolveLoginDecision has already allowed this login — by then status is
 // guaranteed PENDING or ACTIVE (never SUSPENDED), so unconditionally setting ACTIVE is safe and
 // covers both "first login" (PENDING -> ACTIVE) and "returning user" (ACTIVE -> ACTIVE, a no-op)
-// in one call, while still refreshing descopeUserId/name.
+// in one call, while still refreshing descopeUserId/name. Lowercased for the same reason as
+// findStaffUserByEmail above — the caller passes the Descope session's email straight through,
+// and this is the row that findStaffUserByEmail just matched case-insensitively (gh-161).
 export async function markActive(email: string, info: { descopeUserId: string; name?: string | null }): Promise<void> {
   await prisma.staffUser.update({
-    where: { email },
+    where: { email: email.toLowerCase() },
     data: { status: 'ACTIVE', descopeUserId: info.descopeUserId, name: info.name ?? undefined },
   });
 }
