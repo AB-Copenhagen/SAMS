@@ -29,6 +29,8 @@ export async function GET(request: Request, props: { params: Promise<{ token: st
   const url = await getPresignedUrl(key);
   return NextResponse.redirect(url, {
     status: 307,
-    headers: { 'Cache-Control': 'private, max-age=31536000, immutable' },
+    // max-age must stay safely under the presigned URL's actual lifetime (lib/wasabi.ts's
+    // URL_TTL_S, 24h) or a cached redirect outlives the URL it points at.
+    headers: { 'Cache-Control': 'private, max-age=10800, immutable' },
   });
 }

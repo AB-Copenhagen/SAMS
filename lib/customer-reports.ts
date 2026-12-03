@@ -11,12 +11,15 @@ import { getCachedMatches, getCachedTicketsSoldCount, mergeMatchesByDay, opponen
 
 export type Bucket = { label: string; count: number };
 
+// Half-open [min, max) ranges — each bucket's exclusive upper bound equals the next bucket's
+// inclusive lower bound, so every value (including a fractional one like 500.50) lands in
+// exactly one bucket instead of falling through a gap between integer boundaries.
 const SPEND_BUCKETS: { label: string; min: number; max: number }[] = [
-  { label: '0 DKK', min: 0, max: 0 },
-  { label: '1-500', min: 1, max: 500 },
-  { label: '501-1,500', min: 501, max: 1500 },
-  { label: '1,501-3,000', min: 1501, max: 3000 },
-  { label: '3,001-6,000', min: 3001, max: 6000 },
+  { label: '0 DKK', min: 0, max: 1 },
+  { label: '1-500', min: 1, max: 501 },
+  { label: '501-1,500', min: 501, max: 1501 },
+  { label: '1,501-3,000', min: 1501, max: 3001 },
+  { label: '3,001-6,000', min: 3001, max: 6001 },
   { label: '6,001+', min: 6001, max: Infinity },
 ];
 
@@ -27,7 +30,7 @@ async function getSpendDistributionUncached(): Promise<Bucket[]> {
   });
   return SPEND_BUCKETS.map(({ label, min, max }) => ({
     label,
-    count: rows.filter((r) => (r.shopifyLifetimeSpend ?? 0) >= min && (r.shopifyLifetimeSpend ?? 0) <= max).length,
+    count: rows.filter((r) => (r.shopifyLifetimeSpend ?? 0) >= min && (r.shopifyLifetimeSpend ?? 0) < max).length,
   }));
 }
 
@@ -112,16 +115,17 @@ async function getMatchAttendanceUncached(): Promise<MatchAttendance[]> {
     }),
   ]);
 
-  const checkedInByEvent = new Map<string, number>();
-  for (const c of customers) {
+  // Each customer's attended event ids, parsed once — used to dedupe at the CUSTOMER level per
+  // match below, the same pattern getMatchActivityUncached already uses, so a customer whose
+  // attended-events list contains both duplicate ids for one merged match is only counted once
+  // instead of once per duplicate id.
+  const attendedIdSets = customers.map((c) => {
     try {
-      for (const eventId of JSON.parse(c.vivenuAttendedEventIdsJson ?? '[]') as string[]) {
-        checkedInByEvent.set(eventId, (checkedInByEvent.get(eventId) ?? 0) + 1);
-      }
+      return new Set(JSON.parse(c.vivenuAttendedEventIdsJson ?? '[]') as string[]);
     } catch {
-      // malformed JSON from a prior sync — skip rather than fail the whole report
+      return new Set<string>(); // malformed JSON from a prior sync — skip rather than fail the whole report
     }
-  }
+  });
 
   // Merging duplicate Event records for the same real match (see mergeMatchesByDay's comment) —
   // without it, one match's sales/attendance were silently split across two bars, which is what
@@ -136,7 +140,7 @@ async function getMatchAttendanceUncached(): Promise<MatchAttendance[]> {
     recentMatches.map(async (match) => {
       const soldCounts = await Promise.all(match.ids.map((id) => getCachedTicketsSoldCount(id).catch(() => 0)));
       const ticketsSold = soldCounts.reduce((a, b) => a + b, 0);
-      const checkedIn = match.ids.reduce((sum, id) => sum + (checkedInByEvent.get(id) ?? 0), 0);
+      const checkedIn = attendedIdSets.filter((ids) => match.ids.some((id) => ids.has(id))).length;
       return {
         label: opponentName(match.name),
         date: new Date(match.start).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }),

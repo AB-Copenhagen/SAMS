@@ -70,11 +70,12 @@ function toMultiplier(value: number): number {
 function previewFilter(params: EditParamsState): string {
   const parts = [
     `brightness(${toMultiplier(params.brightness)})`,
-    `saturate(${toMultiplier(params.saturation) * (params.filter === 'vivid' ? 1.3 : 1)})`,
+    `saturate(${toMultiplier(params.saturation)})`,
     `contrast(${toMultiplier(params.contrast)})`,
   ];
   if (params.filter === 'grayscale') parts.push('grayscale(1)');
   if (params.filter === 'sepia') parts.push('sepia(1)');
+  if (params.filter === 'vivid') parts.push('saturate(1.3)');
   return parts.join(' ');
 }
 

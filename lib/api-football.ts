@@ -4,7 +4,6 @@
 const API_BASE  = 'https://v3.football.api-sports.io';
 const TEAM_ID   = 2060;
 const LEAGUES   = [122, 121]; // 2. Division + DBU Pokalen
-const AB_NAMES  = ['ab copenhagen', 'akademisk boldklub', 'ab'];
 
 export interface ApiFixture {
   fixture: {
@@ -37,11 +36,6 @@ export interface ParsedMatch {
   venue: string | null;
   status: string;
   name: string;           // "AB 3-0 Thisted FC" or "AB vs Thisted FC"
-}
-
-function isAB(name: string): boolean {
-  const lower = name.toLowerCase();
-  return AB_NAMES.some((n) => lower.includes(n));
 }
 
 function getApiKey(): string {
@@ -80,7 +74,7 @@ export async function fetchSeasonFixtures(season: number): Promise<ParsedMatch[]
   );
 
   return allFixtures.map((f) => {
-    const isHome    = isAB(f.teams.home.name);
+    const isHome    = f.teams.home.id === TEAM_ID;
     const opponent  = isHome ? f.teams.away.name : f.teams.home.name;
     const date      = f.fixture.date.split('T')[0];
     const finished  = ['FT', 'AET', 'PEN'].includes(f.fixture.status.short);
