@@ -217,6 +217,28 @@ model ShareEvent {
   @@index([kind, ipHash])
 }
 
+model ShortLink {
+  id         String          @id @default(cuid())
+  code       String          @unique
+  targetUrl  String
+  createdBy  String
+  createdAt  DateTime        @default(now())
+  expiresAt  DateTime?
+  revokedAt  DateTime?
+  clicks     ShortLinkClick[]
+}
+
+model ShortLinkClick {
+  id          String    @id @default(cuid())
+  shortLinkId String
+  shortLink   ShortLink @relation(fields: [shortLinkId], references: [id], onDelete: Cascade)
+  ipHash      String?
+  userAgent   String?
+  createdAt   DateTime  @default(now())
+
+  @@index([shortLinkId, createdAt])
+}
+
 model CronRun {
   id                 String    @id @default(cuid())
   startedAt          DateTime  @default(now())
