@@ -37,10 +37,20 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
 
     await prisma.ingestJob.update({ where: { id: job.id }, data: { status: 'uploaded', partsCompleted: parts?.length ?? 0 } });
   } catch (err) {
-    await prisma.ingestJob.update({
-      where: { id: job.id },
+    // Conditioned on status still being 'uploading' (not a bare update by id): a retried/duplicate
+    // completion call can land here after the original call already finished (e.g.
+    // completeMultipartUpload fails here because the first call already finalized it) — without
+    // this guard, that stale write would regress an already-'complete' job back to 'failed'.
+    const { count } = await prisma.ingestJob.updateMany({
+      where: { id: job.id, status: 'uploading' },
       data: { status: 'failed', errorMessage: err instanceof Error ? err.message : String(err) },
     });
+    if (count === 0) {
+      // The job already resolved via another path (another call's retry) — not a fresh failure.
+      const current = await prisma.ingestJob.findUnique({ where: { id: job.id } });
+      if (current?.assetId) return NextResponse.json({ status: 'ok', assetId: current.assetId, job: current });
+      return NextResponse.json({ message: `Job is in status '${current?.status}', cannot complete` }, { status: 409 });
+    }
     return NextResponse.json({ message: 'Failed to finalize storage upload' }, { status: 500 });
   }
 
