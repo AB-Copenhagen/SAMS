@@ -11,12 +11,15 @@ import { getCachedMatches, getCachedTicketsSoldCount, mergeMatchesByDay, opponen
 
 export type Bucket = { label: string; count: number };
 
+// Half-open [min, max) ranges — each bucket's exclusive upper bound equals the next bucket's
+// inclusive lower bound, so every value (including a fractional one like 500.50) lands in
+// exactly one bucket instead of falling through a gap between integer boundaries.
 const SPEND_BUCKETS: { label: string; min: number; max: number }[] = [
-  { label: '0 DKK', min: 0, max: 0 },
-  { label: '1-500', min: 1, max: 500 },
-  { label: '501-1,500', min: 501, max: 1500 },
-  { label: '1,501-3,000', min: 1501, max: 3000 },
-  { label: '3,001-6,000', min: 3001, max: 6000 },
+  { label: '0 DKK', min: 0, max: 1 },
+  { label: '1-500', min: 1, max: 501 },
+  { label: '501-1,500', min: 501, max: 1501 },
+  { label: '1,501-3,000', min: 1501, max: 3001 },
+  { label: '3,001-6,000', min: 3001, max: 6001 },
   { label: '6,001+', min: 6001, max: Infinity },
 ];
 
@@ -27,7 +30,7 @@ async function getSpendDistributionUncached(): Promise<Bucket[]> {
   });
   return SPEND_BUCKETS.map(({ label, min, max }) => ({
     label,
-    count: rows.filter((r) => (r.shopifyLifetimeSpend ?? 0) >= min && (r.shopifyLifetimeSpend ?? 0) <= max).length,
+    count: rows.filter((r) => (r.shopifyLifetimeSpend ?? 0) >= min && (r.shopifyLifetimeSpend ?? 0) < max).length,
   }));
 }
 
