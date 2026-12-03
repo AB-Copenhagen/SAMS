@@ -115,16 +115,17 @@ async function getMatchAttendanceUncached(): Promise<MatchAttendance[]> {
     }),
   ]);
 
-  const checkedInByEvent = new Map<string, number>();
-  for (const c of customers) {
+  // Each customer's attended event ids, parsed once — used to dedupe at the CUSTOMER level per
+  // match below, the same pattern getMatchActivityUncached already uses, so a customer whose
+  // attended-events list contains both duplicate ids for one merged match is only counted once
+  // instead of once per duplicate id.
+  const attendedIdSets = customers.map((c) => {
     try {
-      for (const eventId of JSON.parse(c.vivenuAttendedEventIdsJson ?? '[]') as string[]) {
-        checkedInByEvent.set(eventId, (checkedInByEvent.get(eventId) ?? 0) + 1);
-      }
+      return new Set(JSON.parse(c.vivenuAttendedEventIdsJson ?? '[]') as string[]);
     } catch {
-      // malformed JSON from a prior sync — skip rather than fail the whole report
+      return new Set<string>(); // malformed JSON from a prior sync — skip rather than fail the whole report
     }
-  }
+  });
 
   // Merging duplicate Event records for the same real match (see mergeMatchesByDay's comment) —
   // without it, one match's sales/attendance were silently split across two bars, which is what
@@ -139,7 +140,7 @@ async function getMatchAttendanceUncached(): Promise<MatchAttendance[]> {
     recentMatches.map(async (match) => {
       const soldCounts = await Promise.all(match.ids.map((id) => getCachedTicketsSoldCount(id).catch(() => 0)));
       const ticketsSold = soldCounts.reduce((a, b) => a + b, 0);
-      const checkedIn = match.ids.reduce((sum, id) => sum + (checkedInByEvent.get(id) ?? 0), 0);
+      const checkedIn = attendedIdSets.filter((ids) => match.ids.some((id) => ids.has(id))).length;
       return {
         label: opponentName(match.name),
         date: new Date(match.start).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }),
