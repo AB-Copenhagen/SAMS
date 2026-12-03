@@ -296,8 +296,25 @@ async function detectJerseyIdentifiers(bytes: Buffer, faces: DetectedFace[], db:
     if (!existing || (grounded && !existing.grounded)) byPlayer.set(playerId, { playerId, grounded });
   };
 
-  const playersByLastName = new Map(players.map((p) => [normalizeJerseyText(lastName(p.name)), p] as const));
+  // Built by hand rather than `new Map(players.map(...))` so a collision (two active players
+  // sharing a surname) is detected instead of the later player silently overwriting the earlier
+  // one in the Map.
+  const playersByLastName = new Map<string, typeof players[number]>();
+  const collidedLastNames = new Set<string>();
+  for (const p of players) {
+    const key = normalizeJerseyText(lastName(p.name));
+    if (playersByLastName.has(key)) {
+      collidedLastNames.add(key);
+    } else {
+      playersByLastName.set(key, p);
+    }
+  }
+
   for (const candidate of nameCandidates) {
+    if (collidedLastNames.has(candidate.text)) {
+      console.warn(`[rekognition] skipping jersey auto-tag — surname "${candidate.text}" matches more than one active player`);
+      continue;
+    }
     const player = playersByLastName.get(candidate.text);
     if (player) consider(player.id, isNearAFace(candidate.box, faces));
   }
