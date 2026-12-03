@@ -67,10 +67,12 @@ export async function refreshCustomerExternalData(customer: {
   vivenuSeasonPassStatus: string | null;
   vivenuSyncedAt: Date | null;
 }): Promise<Partial<ExternalDataFields>> {
-  if (!customer.email) return {};
   const updates: Partial<ExternalDataFields> = {};
 
-  if (isExternalDataStale(customer.shopifySyncedAt)) try {
+  // Shopify/MailerLite are keyed on email (no other stable external ID), so those two blocks —
+  // and only those two — stay gated on it. Vivenu/Goliath below are keyed on their own IDs
+  // (vivenuCustomerId/goliathUserId) and must run regardless of whether email is present.
+  if (customer.email && isExternalDataStale(customer.shopifySyncedAt)) try {
     const shopify = await findCustomerByEmail(customer.email);
     const shopifyFields: Partial<ExternalDataFields> = {
       shopifyCustomerId: shopify?.shopifyCustomerId ?? null,
@@ -98,7 +100,7 @@ export async function refreshCustomerExternalData(customer: {
     console.error(`[customer-enrichment] Shopify refresh failed for ${customer.id}:`, err);
   }
 
-  if (isExternalDataStale(customer.mailerliteSyncedAt)) try {
+  if (customer.email && isExternalDataStale(customer.mailerliteSyncedAt)) try {
     const subscriber = await findSubscriberByEmail(customer.email);
     const mailerliteFields: Partial<ExternalDataFields> = {
       mailerliteSubscriberId: subscriber?.id ?? null,
