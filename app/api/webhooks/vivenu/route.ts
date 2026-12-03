@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { createPrismaClient } from '../../../../lib/db';
+import { createPrismaClient, type AppPrismaClient } from '../../../../lib/db';
 import { verifyVivenuSignature, getTicket, getEventType } from '../../../../lib/vivenu';
 
 export const maxDuration = 30;
@@ -42,6 +42,59 @@ async function withBusyRetry<T>(fn: () => Promise<T>): Promise<T> {
     }
   }
   return fn();
+}
+
+// Concurrent webhook deliveries for the same customer (e.g. checking into two different events
+// in the same burst) read-modify-write this same JSON array — without a check, the second
+// writer's stale read clobbers the first writer's addition. Retried here as a compare-and-swap
+// loop rather than wrapped in a $transaction/Promise.all: see lib/playlists.ts's
+// reorderPlaylistItems — Turso/libSQL's single-writer semantics mean concurrent writes there
+// surface as SQLITE_BUSY, which is a write-ordering problem the shared client's retry already
+// covers, not the lost-update problem this is for.
+// Returns whether this call actually added `eventId` (false if another delivery already had it,
+// or the customer no longer exists), so the caller only logs a CustomerActivity row once per event.
+async function addAttendedEvent(db: AppPrismaClient, customerId: string, eventId: string): Promise<boolean> {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const customer = await db.customer.findUnique({
+      where: { id: customerId },
+      select: { vivenuAttendedEventIdsJson: true },
+    });
+    if (!customer) return false;
+
+    let attendedEventIds: string[];
+    try {
+      attendedEventIds = JSON.parse(customer.vivenuAttendedEventIdsJson ?? '[]') as string[];
+    } catch {
+      attendedEventIds = [];
+    }
+    if (attendedEventIds.includes(eventId)) return false;
+
+    const nextEventIds = [...attendedEventIds, eventId];
+    const { count } = await db.customer.updateMany({
+      // Equality on the just-read JSON string doubles as the CAS guard: it only matches (and
+      // writes) if nothing else updated this customer since the read above.
+      where: { id: customerId, vivenuAttendedEventIdsJson: customer.vivenuAttendedEventIdsJson },
+      data: {
+        vivenuAttendedEventIdsJson: JSON.stringify(nextEventIds),
+        vivenuMatchesAttendedCount: nextEventIds.length,
+      },
+    });
+    if (count === 1) return true;
+    // Another delivery updated the row between the read above and this write — retry with a fresh read.
+  }
+  throw new Error(`addAttendedEvent: too much contention updating customer ${customerId}`);
+}
+
+// Vivenu's scan.created payload doesn't always include `time` (see module comment below) — a
+// fresh `new Date()` per request only disambiguates two events by luck of the clock tick, and
+// CustomerActivity's @@unique([customerId, type, occurredAt]) doesn't include eventId, so two
+// different events checked into in the same millisecond collide on that constraint (previously
+// masked by silently swallowing the resulting write error). Nudging by a small, deterministic
+// per-event offset keeps occurredAt "now-ish" while making that collision effectively impossible.
+function activityOccurredAt(scan: ScanPayload): Date {
+  if (scan.time) return new Date(scan.time);
+  const offsetMs = Array.from(scan.eventId).reduce((hash, ch) => (hash * 31 + ch.charCodeAt(0)) % 1000, 0);
+  return new Date(Date.now() - offsetMs);
 }
 
 // Receives vivenu's scan.created webhook — the only realistic way to track match attendance,
@@ -96,7 +149,7 @@ export async function POST(request: Request) {
     const customer = ticket.customerId
       ? await db.customer.findFirst({
           where: { vivenuCustomerId: ticket.customerId },
-          select: { id: true, vivenuAttendedEventIdsJson: true },
+          select: { id: true },
         })
       : null;
 
@@ -113,34 +166,16 @@ export async function POST(request: Request) {
       return NextResponse.json({ status: 'ok', reason: ticket.customerId ? 'no local customer for this vivenuCustomerId' : 'ticket has no linked customer', guestCheckin: true });
     }
 
-    let attendedEventIds: string[] = [];
-    try {
-      attendedEventIds = JSON.parse(customer.vivenuAttendedEventIdsJson ?? '[]') as string[];
-    } catch {
-      attendedEventIds = [];
-    }
-
-    if (!attendedEventIds.includes(scan.eventId)) {
-      attendedEventIds.push(scan.eventId);
-      await withBusyRetry(() =>
-        db.customer.update({
-          where: { id: customer.id },
-          data: {
-            vivenuAttendedEventIdsJson: JSON.stringify(attendedEventIds),
-            vivenuMatchesAttendedCount: attendedEventIds.length,
-          },
-        })
-      );
-
+    if (await addAttendedEvent(db, customer.id, scan.eventId)) {
       const event = await db.vivenuEvent.findUnique({ where: { id: scan.eventId } });
       await db.customerActivity.create({
         data: {
           customerId: customer.id,
           type: 'match_attended',
-          occurredAt: scan.time ? new Date(scan.time) : new Date(),
+          occurredAt: activityOccurredAt(scan),
           detail: event?.name ? `Checked in at ${event.name}` : 'Checked in',
         },
-      }).catch(() => {});
+      });
     }
 
     return NextResponse.json({ status: 'ok' });
