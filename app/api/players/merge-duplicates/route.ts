@@ -129,11 +129,26 @@ export async function POST() {
   let namesDecoded = 0;
   for (const p of players) {
     const decoded = decodeHtmlEntities(p.name);
-    if (decoded !== p.name) {
-      await prisma.player.update({ where: { id: p.id }, data: { name: decoded } });
-      p.name = decoded;
-      namesDecoded++;
+    if (decoded === p.name) continue;
+
+    // Any tag the tagging pipeline wrote before this cleanup ran used the raw, still-encoded
+    // name — the post-decode name was never what got stored in detectedTagsJson. Reconcile every
+    // asset this player is currently confirmed on (not just merge participants below), or a
+    // singleton with no duplicate to merge against would keep an orphaned encoded-form tag.
+    const oldStringTag = `player:${slugify(p.name)}`;
+    const newStringTag = `player:${slugify(decoded)}`;
+    const confirmedTags = await prisma.assetPlayerTag.findMany({
+      where: { playerId: p.id, status: 'confirmed' },
+      select: { assetId: true },
+    });
+    for (const { assetId } of confirmedTags) {
+      await removeConfirmedStringTag(assetId, oldStringTag);
+      await addConfirmedStringTag(assetId, newStringTag);
     }
+
+    await prisma.player.update({ where: { id: p.id }, data: { name: decoded } });
+    p.name = decoded;
+    namesDecoded++;
   }
 
   const counters = { tagsReassigned: 0, tagsDropped: 0 };
