@@ -20,7 +20,7 @@
     "@prisma/client": "^7.10.0",
     "@upstash/qstash": "^2.13.0",
     "@upstash/redis": "^1.41.1",
-    "@vercel/oidc": "^4.0.7",
+    "@vercel/oidc": "^5.0.0",
     "@vercel/sandbox": "^4.1.0",
     "cmdk": "^1.1.1",
     "exifr": "^7.1.3",
